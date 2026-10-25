@@ -39,7 +39,7 @@ function App() {
         err.message || "Something went wrong while processing your question."
       );
     } finally {
-      setLoading(false);
+      setLoading(false);x
     }
   }
 
