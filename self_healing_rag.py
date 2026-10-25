@@ -1,15 +1,25 @@
-import chromadb
-from sentence_transformers import SentenceTransformer
-from google import genai
-from dotenv import load_dotenv
+
 import os
+
+import chromadb
+from dotenv import load_dotenv
+from google import genai
+from sentence_transformers import SentenceTransformer
+
 
 # 1. Load the Gemini API key
 load_dotenv()
-ai_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+api_key = os.getenv("GEMINI_API_KEY")
+
+if not api_key:
+    raise ValueError("GEMINI_API_KEY was not found in the .env file.")
+
+ai_client = genai.Client(api_key=api_key)
+
 
 # 2. Load the embedding model
 embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
+
 
 # 3. Connect to our existing cosine collection
 db_client = chromadb.PersistentClient(path="./chroma_db")
@@ -18,11 +28,14 @@ collection = db_client.get_collection(name="my_documents_cosine")
 threshold = 0.40
 
 
-# Function to retrieve and filter relevant chunks
+# 4. Retrieve and filter relevant chunks
 def retrieve_relevant_chunks(search_query):
     query_embedding = embedding_model.encode(search_query).tolist()
 
-    results = collection.query(query_embeddings=[query_embedding], n_results=4)
+    results = collection.query(
+        query_embeddings=[query_embedding],
+        n_results=4,
+    )
 
     documents = results["documents"][0]
     distances = results["distances"][0]
@@ -40,51 +53,64 @@ def retrieve_relevant_chunks(search_query):
     return relevant_chunks
 
 
-# 4. Get the user's question
-question = input("Ask a question about your AI notes: ")
+# 5. Main function called by FastAPI
+def answer_question(question):
+    question = question.strip()
 
-# 5. Try the original question first
-relevant_chunks = retrieve_relevant_chunks(question)
+    if not question:
+        return {
+            "answer": None,
+            "verified": False,
+            "message": "Please provide a question.",
+        }
 
-# 6. If retrieval fails, rewrite the query and retry once
-if not relevant_chunks:
-    print("\nRetrieval failed. Trying query rewriting...")
+    # Retrieve using the original question
+    relevant_chunks = retrieve_relevant_chunks(question)
 
-    rewrite_prompt = f"""
-    Rewrite the user's question as a short alternative search query
-    for finding relevant information in a document collection.
+    # 6. Rewrite the query and retry once if retrieval fails
+    if not relevant_chunks:
+        print("\nRetrieval failed. Trying query rewriting...")
 
-    Preserve the original meaning.
-    Do not answer the question.
-    Return only the rewritten search query.
+        rewrite_prompt = f"""
+        Rewrite the user's question as a short alternative search query
+        for finding relevant information in a document collection.
 
-    User question: {question}
-    """
+        Preserve the original meaning.
+        Do not answer the question.
+        Return only the rewritten search query.
 
-    rewrite_response = ai_client.models.generate_content(
-        model="gemini-2.5-flash", contents=rewrite_prompt
-    )
+        User question: {question}
+        """
 
-    rewritten_query = (rewrite_response.text or "").strip()
+        rewrite_response = ai_client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=rewrite_prompt,
+        )
 
-    if not rewritten_query:
-        print("Query rewriting failed. Stopping safely.")
-        raise SystemExit
+        rewritten_query = (rewrite_response.text or "").strip()
 
-    print(f"Rewritten query: {rewritten_query}")
+        if not rewritten_query:
+            return {
+                "answer": None,
+                "verified": False,
+                "message": "Query rewriting failed.",
+            }
 
-    relevant_chunks = retrieve_relevant_chunks(rewritten_query)
+        print(f"Rewritten query: {rewritten_query}")
+        relevant_chunks = retrieve_relevant_chunks(rewritten_query)
 
-# 7. Stop if both retrieval attempts fail
-if not relevant_chunks:
-    print("\nNo sufficiently relevant information was found.")
-    print("Stopping without generating an answer.")
+    # 7. Stop if both retrieval attempts fail
+    if not relevant_chunks:
+        return {
+            "answer": None,
+            "verified": False,
+            "message": "No sufficiently relevant information was found.",
+        }
 
-else:
-    # 8. Build context from passing chunks only
+    # 8. Build context from relevant chunks
     context = "\n\n".join(relevant_chunks)
 
-    # 9. Ask Gemini to answer using the filtered context
+    # 9. Generate an answer
     prompt = f"""
     Answer the question using only the context below.
 
@@ -99,18 +125,23 @@ else:
     """
 
     response = ai_client.models.generate_content(
-        model="gemini-2.5-flash", contents=prompt
+        model="gemini-2.5-flash",
+        contents=prompt,
     )
 
     answer = (response.text or "").strip()
 
-    print("\nRelevant context sent to Gemini:")
-    print(context)
+    if not answer:
+        return {
+            "answer": None,
+            "verified": False,
+            "message": "Answer generation failed.",
+        }
 
     print("\nGenerated answer:")
     print(answer)
 
-    # 10. Verify the answer against the context
+    # 10. Verify the answer
     verification_prompt = f"""
     Check whether the answer is supported by the provided context.
 
@@ -127,12 +158,13 @@ else:
     """
 
     verification_response = ai_client.models.generate_content(
-        model="gemini-2.5-flash", contents=verification_prompt
+        model="gemini-2.5-flash",
+        contents=verification_prompt,
     )
 
-    verification_result = (verification_response.text or "").strip().upper()
-
-    print("\nAnswer verification:")
+    verification_result = (
+        (verification_response.text or "").strip().upper()
+    )
 
     # 11. Correct the answer if verification fails
     if verification_result != "SUPPORTED":
@@ -158,17 +190,18 @@ else:
         """
 
         correction_response = ai_client.models.generate_content(
-            model="gemini-2.5-flash", contents=correction_prompt
+            model="gemini-2.5-flash",
+            contents=correction_prompt,
         )
 
         corrected_answer = (correction_response.text or "").strip()
 
         if not corrected_answer:
-            print("Correction failed. No answer will be presented as verified.")
-            raise SystemExit
-
-        print("\nCorrected answer:")
-        print(corrected_answer)
+            return {
+                "answer": None,
+                "verified": False,
+                "message": "Correction failed. No verified answer is available.",
+            }
 
         # Verify the corrected answer once
         corrected_verification_prompt = f"""
@@ -187,20 +220,28 @@ else:
         """
 
         corrected_verification_response = ai_client.models.generate_content(
-            model="gemini-2.5-flash", contents=corrected_verification_prompt
+            model="gemini-2.5-flash",
+            contents=corrected_verification_prompt,
         )
 
-        verification_result = (corrected_verification_response.text or "").strip().upper()
+        verification_result = (
+            (corrected_verification_response.text or "")
+            .strip()
+            .upper()
+        )
 
         answer = corrected_answer
 
-    # 12. Display the final result
-    print("\nFinal answer verification:")
-
+    # 12. Return the result to FastAPI
     if verification_result == "SUPPORTED":
-        print("Verification passed.")
-        print("\nVerified answer:")
-        print(answer)
-    else:
-        print("Verification failed after correction.")
-        print("The answer will not be presented as verified.")
+        return {
+            "answer": answer,
+            "verified": True,
+            "message": "Verification passed.",
+        }
+
+    return {
+        "answer": None,
+        "verified": False,
+        "message": "Verification failed after correction. No verified answer is available.",
+    }
