@@ -1,0 +1,206 @@
+import chromadb
+from sentence_transformers import SentenceTransformer
+from google import genai
+from dotenv import load_dotenv
+import os
+
+# 1. Load the Gemini API key
+load_dotenv()
+ai_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+
+# 2. Load the embedding model
+embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
+
+# 3. Connect to our existing cosine collection
+db_client = chromadb.PersistentClient(path="./chroma_db")
+collection = db_client.get_collection(name="my_documents_cosine")
+
+threshold = 0.40
+
+
+# Function to retrieve and filter relevant chunks
+def retrieve_relevant_chunks(search_query):
+    query_embedding = embedding_model.encode(search_query).tolist()
+
+    results = collection.query(query_embeddings=[query_embedding], n_results=4)
+
+    documents = results["documents"][0]
+    distances = results["distances"][0]
+
+    relevant_chunks = []
+
+    print(f"\nSearching with: {search_query}")
+
+    for document, distance in zip(documents, distances):
+        print(f"Cosine distance: {distance:.4f}")
+
+        if distance <= threshold:
+            relevant_chunks.append(document)
+
+    return relevant_chunks
+
+
+# 4. Get the user's question
+question = input("Ask a question about your AI notes: ")
+
+# 5. Try the original question first
+relevant_chunks = retrieve_relevant_chunks(question)
+
+# 6. If retrieval fails, rewrite the query and retry once
+if not relevant_chunks:
+    print("\nRetrieval failed. Trying query rewriting...")
+
+    rewrite_prompt = f"""
+    Rewrite the user's question as a short alternative search query
+    for finding relevant information in a document collection.
+
+    Preserve the original meaning.
+    Do not answer the question.
+    Return only the rewritten search query.
+
+    User question: {question}
+    """
+
+    rewrite_response = ai_client.models.generate_content(
+        model="gemini-2.5-flash", contents=rewrite_prompt
+    )
+
+    rewritten_query = (rewrite_response.text or "").strip()
+
+    if not rewritten_query:
+        print("Query rewriting failed. Stopping safely.")
+        raise SystemExit
+
+    print(f"Rewritten query: {rewritten_query}")
+
+    relevant_chunks = retrieve_relevant_chunks(rewritten_query)
+
+# 7. Stop if both retrieval attempts fail
+if not relevant_chunks:
+    print("\nNo sufficiently relevant information was found.")
+    print("Stopping without generating an answer.")
+
+else:
+    # 8. Build context from passing chunks only
+    context = "\n\n".join(relevant_chunks)
+
+    # 9. Ask Gemini to answer using the filtered context
+    prompt = f"""
+    Answer the question using only the context below.
+
+    If the answer is not available in the context, say:
+    "I couldn't find that information in the provided notes."
+
+    Context:
+    {context}
+
+    Question:
+    {question}
+    """
+
+    response = ai_client.models.generate_content(
+        model="gemini-2.5-flash", contents=prompt
+    )
+
+    answer = (response.text or "").strip()
+
+    print("\nRelevant context sent to Gemini:")
+    print(context)
+
+    print("\nGenerated answer:")
+    print(answer)
+
+    # 10. Verify the answer against the context
+    verification_prompt = f"""
+    Check whether the answer is supported by the provided context.
+
+    Return only SUPPORTED or NOT_SUPPORTED.
+
+    Context:
+    {context}
+
+    Question:
+    {question}
+
+    Answer:
+    {answer}
+    """
+
+    verification_response = ai_client.models.generate_content(
+        model="gemini-2.5-flash", contents=verification_prompt
+    )
+
+    verification_result = (verification_response.text or "").strip().upper()
+
+    print("\nAnswer verification:")
+
+    # 11. Correct the answer if verification fails
+    if verification_result != "SUPPORTED":
+        print("Verification failed. Trying to correct the answer...")
+
+        correction_prompt = f"""
+        Answer the question using only the provided context.
+
+        Do not add facts that are not supported by the context.
+        If the context does not contain the answer, say:
+        "I couldn't find that information in the provided notes."
+
+        Context:
+        {context}
+
+        Question:
+        {question}
+
+        Previous answer that failed verification:
+        {answer}
+
+        Return only the corrected answer.
+        """
+
+        correction_response = ai_client.models.generate_content(
+            model="gemini-2.5-flash", contents=correction_prompt
+        )
+
+        corrected_answer = (correction_response.text or "").strip()
+
+        if not corrected_answer:
+            print("Correction failed. No answer will be presented as verified.")
+            raise SystemExit
+
+        print("\nCorrected answer:")
+        print(corrected_answer)
+
+        # Verify the corrected answer once
+        corrected_verification_prompt = f"""
+        Check whether the answer is supported by the provided context.
+
+        Return only SUPPORTED or NOT_SUPPORTED.
+
+        Context:
+        {context}
+
+        Question:
+        {question}
+
+        Answer:
+        {corrected_answer}
+        """
+
+        corrected_verification_response = ai_client.models.generate_content(
+            model="gemini-2.5-flash", contents=corrected_verification_prompt
+        )
+
+        verification_result = (corrected_verification_response.text or "").strip().upper()
+
+        answer = corrected_answer
+
+    # 12. Display the final result
+    print("\nFinal answer verification:")
+
+    if verification_result == "SUPPORTED":
+        print("Verification passed.")
+        print("\nVerified answer:")
+        print(answer)
+    else:
+        print("Verification failed after correction.")
+        print("The answer will not be presented as verified.")
