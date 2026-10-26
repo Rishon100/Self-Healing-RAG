@@ -1,91 +1,476 @@
-
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "./App.css";
 
 function App() {
+  const [conversations, setConversations] = useState(() => {
+    try {
+      return JSON.parse(
+        localStorage.getItem("self-healing-rag-chats") || "[]"
+      );
+    } catch {
+      return [];
+    }
+  });
+
+  const [activeChatId, setActiveChatId] = useState(null);
   const [question, setQuestion] = useState("");
-  const [result, setResult] = useState(null);
+  const [messages, setMessages] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [selectedFile, setSelectedFile] = useState(null);
+  const fileInputRef = useRef(null);
 
-  async function handleAsk() {
-    if (!question.trim()) {
-      setError("Please enter a question.");
-      return;
-    }
+  const [theme, setTheme] = useState(
+    () => localStorage.getItem("self-healing-rag-theme") || "light"
+  );
 
-    setLoading(true);
-    setResult(null);
-    setError("");
+  useEffect(() => {
+    localStorage.setItem(
+      "self-healing-rag-chats",
+      JSON.stringify(conversations)
+    );
+  }, [conversations]);
 
-    try {
-      const response = await fetch("http://127.0.0.1:8000/ask", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ question }),
-      });
+  useEffect(() => {
+    localStorage.setItem("self-healing-rag-theme", theme);
+  }, [theme]);
 
-      if (!response.ok) {
-        throw new Error("The backend returned an error.");
-      }
-
-      const data = await response.json();
-      setResult(data);
-    } catch (err) {
-      console.error("Request failed:", err);
-      setError(
-        err.message || "Something went wrong while processing your question."
-      );
-    } finally {
-      setLoading(false);x
-    }
+  function saveConversation(chatId, updatedMessages) {
+    setConversations((previous) =>
+      previous.map((chat) =>
+        chat.id === chatId
+          ? {
+              ...chat,
+              messages: updatedMessages,
+              title:
+                chat.title === "New conversation" &&
+                updatedMessages.length > 0
+                  ? updatedMessages[0].question.slice(0, 35)
+                  : chat.title,
+              updatedAt: Date.now(),
+            }
+          : chat
+      )
+    );
   }
 
+async function handleAsk(event) {
+  event.preventDefault();
+
+  const currentQuestion = question.trim();
+  if (!currentQuestion || loading) return;
+
+  const chatId = activeChatId || crypto.randomUUID();
+  const messageId = crypto.randomUUID();
+
+  const userMessage = {
+    id: messageId,
+    question: currentQuestion,
+    answer: null,
+    verified: false,
+    status: "loading",
+  };
+
+  const updatedMessages = [...messages, userMessage];
+
+  setActiveChatId(chatId);
+  setMessages(updatedMessages);
+  setQuestion("");
+  setError("");
+  setLoading(true);
+
+  // Create a conversation if needed, then save the question.
+  setConversations((previous) => {
+    const existingChat = previous.find((chat) => chat.id === chatId);
+
+    if (!existingChat) {
+      return [
+        {
+          id: chatId,
+          title: currentQuestion.slice(0, 35),
+          messages: updatedMessages,
+          updatedAt: Date.now(),
+        },
+        ...previous,
+      ];
+    }
+
+    return previous.map((chat) =>
+      chat.id === chatId
+        ? {
+            ...chat,
+            title:
+              chat.messages.length === 0
+                ? currentQuestion.slice(0, 35)
+                : chat.title,
+            messages: updatedMessages,
+            updatedAt: Date.now(),
+          }
+        : chat
+    );
+  });
+
+  function updateLastMessage(updatedMessage) {
+    const finalMessages = updatedMessages.map((message) =>
+      message.id === messageId ? updatedMessage : message
+    );
+
+    setMessages(finalMessages);
+    saveConversation(chatId, finalMessages);
+  }
+
+  try {
+    const response = await fetch("http://127.0.0.1:8000/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: currentQuestion }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Backend request failed (${response.status}).`);
+    }
+
+    const data = await response.json();
+
+    updateLastMessage({
+      ...userMessage,
+      answer: data.answer || data.message,
+      verified: data.verified === true,
+      status: "complete",
+    });
+  } catch (err) {
+    console.error("Request failed:", err);
+
+    setError("Couldn't complete the request. Check the backend.");
+
+    updateLastMessage({
+      ...userMessage,
+      answer: "This request could not be completed.",
+      status: "failed",
+    });
+  } finally {
+    setLoading(false);
+  }
+}
+
+
+  function handleFileSelection(event) {
+    const file = event.target.files?.[0];
+    if (file) setSelectedFile(file);
+  }
+
+  function startNewChat() {
+  if (loading) return;
+
+  const newChat = {
+    id: crypto.randomUUID(),
+    title: "New conversation",
+    messages: [],
+    updatedAt: Date.now(),
+  };
+
+  setConversations((previous) => [newChat, ...previous]);
+  setActiveChatId(newChat.id);
+  setMessages([]);
+  setQuestion("");
+  setError("");
+}
+function openConversation(chat) {
+  if (loading) return;
+
+  setActiveChatId(chat.id);
+  setMessages(chat.messages || []);
+  setQuestion("");
+  setError("");
+}
+
+function deleteConversation(chatId) {
+  if (loading) return;
+
+  const chatToDelete = conversations.find((chat) => chat.id === chatId);
+  if (!chatToDelete) return;
+
+  const confirmed = window.confirm(
+    `Delete "${chatToDelete.title}"? This cannot be undone.`
+  );
+  if (!confirmed) return;
+
+  setConversations((previous) =>
+    previous.filter((chat) => chat.id !== chatId)
+  );
+
+  if (activeChatId === chatId) {
+    setActiveChatId(null);
+    setMessages([]);
+    setQuestion("");
+    setError("");
+  }
+}
   return (
-    <main className="app">
-      <section className="chat-card">
-        <h1>Self-Healing RAG</h1>
-        <p className="subtitle">
-          Ask questions and get answers grounded in your documents.
-        </p>
+    <div className={`workspace ${theme === "dark" ? "dark-mode" : ""}`}>
+      
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-icon">S</div>
+          <div>
+            <strong>Self-Healing RAG</strong>
+            <span>AI Knowledge Workspace</span>
+          </div>
+        </div>
 
-        <label htmlFor="question">Your question</label>
-
-        <textarea
-          id="question"
-          value={question}
-          onChange={(event) => setQuestion(event.target.value)}
-          placeholder="Example: What is Supervised Learning?"
-          rows={4}
-        />
-
-        <button onClick={handleAsk} disabled={loading}>
-          {loading ? "Thinking..." : "Ask Question"}
+        <button className="new-chat-button" onClick={startNewChat}>
+          <span>＋</span> New conversation
         </button>
 
-        {error && <p className="error">{error}</p>}
+        <div className="sidebar-section">
+          <p className="section-label">WORKSPACE</p>
+          <div className="sidebar-item active">
+            <span>◈</span> Knowledge chat
+          </div>
+          <div className="sidebar-item">
+            <span>▤</span> Documents
+            <span className="coming-soon">Soon</span>
+          </div>
+        </div>
 
-        {result && (
-          <section className="answer">
-            <h2>Answer</h2>
+        <div className="document-panel">
+          <div className="document-panel-heading">
+            <span className="section-label">YOUR DOCUMENTS</span>
+            <span className="document-count">Local collection</span>
+          </div>
 
-            {result.answer ? (
-              <p>{result.answer}</p>
-            ) : (
-              <p>{result.message}</p>
+          <div className="upload-area">
+            <div className="upload-icon">↑</div>
+            <strong>Add a document</strong>
+            <p>Choose a file to prepare it for your knowledge base.</p>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".pdf,.txt,.md,.docx"
+              hidden
+              onChange={handleFileSelection}
+            />
+
+            <button
+              className="upload-button"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              Choose file
+            </button>
+
+            {selectedFile && (
+              <p className="selected-file">
+                Selected: {selectedFile.name}
+              </p>
             )}
+          </div>
 
-            <p className={result.verified ? "verified" : "unverified"}>
-              {result.verified
-                ? "✓ Verification passed"
-                : "⚠ No verified answer"}
-            </p>
-          </section>
-        )}
-      </section>
-    </main>
+          <p className="upload-note">
+            Upload processing is not connected yet. Selecting a file here
+            does not add it to ChromaDB.
+          </p>
+        </div>
+        
+<div className="history-panel">
+  <p className="section-label">RECENT CONVERSATIONS</p>
+
+  {conversations.length === 0 ? (
+    <p className="empty-history">Your conversations will appear here.</p>
+  ) : (
+    <div className="history-list">
+      {conversations.map((chat) => (
+        <div className="history-row" key={chat.id}>
+          <button
+            className={`history-item ${
+              activeChatId === chat.id ? "selected" : ""
+            }`}
+            onClick={() => openConversation(chat)}
+            disabled={loading}
+            title={chat.title}
+            type="button"
+          >
+            <span className="history-icon">◷</span>
+            <span className="history-title">{chat.title}</span>
+          </button>
+          <button
+            className="delete-chat-button"
+            onClick={() => deleteConversation(chat.id)}
+            disabled={loading}
+            type="button"
+            aria-label={`Delete ${chat.title}`}
+            title="Delete conversation"
+          >
+            ×
+          </button>
+        </div>
+      ))}
+    </div>
+  )}
+</div>
+
+        <div className="sidebar-footer">
+          <span className="status-dot" />
+          <div>
+            <strong>RAG backend</strong>
+            <span>Local development</span>
+          </div>
+        </div>
+      </aside>
+
+      <main className="main-panel">
+        <header className="topbar">
+          <div>
+            <span className="breadcrumb">Workspace</span>
+            <span className="breadcrumb-separator">/</span>
+            <strong>Knowledge chat</strong>
+          </div>
+          <div className="topbar-actions">
+            <span className="local-badge">
+              <span className="status-dot" /> Local environment
+            </span>
+            <button
+              className="theme-toggle"
+              type="button"
+              onClick={() =>
+                setTheme(theme === "light" ? "dark" : "light")
+              }
+              aria-label={theme === "light" ? "Switch to dark mode" : "Switch to light mode"}
+            >
+              {theme === "light" ? "🌙 Dark mode" : "☀️ Light mode"}
+            </button>
+          </div>
+        </header>
+
+        <section className="chat-area">
+          {messages.length === 0 ? (
+            <div className="welcome">
+              <div className="welcome-icon">✳</div>
+              <span className="eyebrow">YOUR AI KNOWLEDGE ASSISTANT</span>
+              <h1>Ask your knowledge base.</h1>
+              <p>
+                Explore information in your stored documents with retrieval,
+                answer generation, and verification.
+              </p>
+
+              <div className="feature-grid">
+                <div className="feature-card">
+                  <span className="feature-icon">⌕</span>
+                  <strong>Relevant retrieval</strong>
+                  <p>Find useful chunks from your document collection.</p>
+                </div>
+                <div className="feature-card">
+                  <span className="feature-icon">↻</span>
+                  <strong>Self-healing search</strong>
+                  <p>Retry retrieval with a rewritten query when needed.</p>
+                </div>
+                <div className="feature-card">
+                  <span className="feature-icon">✓</span>
+                  <strong>Answer verification</strong>
+                  <p>Check whether an answer is supported by context.</p>
+                </div>
+              </div>
+
+              <p className="suggestion-label">TRY ASKING</p>
+              <button
+                className="suggestion"
+                onClick={() =>
+                  setQuestion("What is Supervised Learning?")
+                }
+              >
+                What is Supervised Learning? <span>↗</span>
+              </button>
+            </div>
+          ) : (
+            <div className="conversation">
+              {messages.map((message) => (
+                <article className="message-group" key={message.id}>
+                  <div className="user-message">
+                    <div className="avatar user-avatar">Y</div>
+                    <div>
+                      <span className="message-author">You</span>
+                      <p>{message.question}</p>
+                    </div>
+                  </div>
+
+                  <div className="assistant-message">
+                    <div className="avatar assistant-avatar">S</div>
+                    <div className="answer-content">
+                      <span className="message-author">Self-Healing RAG</span>
+
+                      {message.status === "loading" ? (
+                        <p className="thinking">
+                          <span className="loading-dot" />
+                          Searching your knowledge base...
+                        </p>
+                      ) : message.status === "failed" ? (
+                        <p className="inline-error">
+                          This request could not reach the backend.
+                        </p>
+                      ) : (
+                        <>
+                          <p className="answer-text">{message.answer}</p>
+                          <span
+                            className={
+                              message.verified
+                                ? "verification verified"
+                                : "verification unverified"
+                            }
+                          >
+                            {message.verified
+                              ? "✓ Verification passed"
+                              : "⚠ No verified answer"}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              ))}
+              <div aria-live="polite" className="error-message">
+                {error}
+              </div>
+            </div>
+          )}
+        </section>
+
+        <footer className="composer-area">
+          <form className="composer" onSubmit={handleAsk}>
+            <textarea
+              value={question}
+              onChange={(event) => setQuestion(event.target.value)}
+              onKeyDown={(event) => {
+                if (
+                  event.key === "Enter" &&
+                  !event.shiftKey &&
+                  !event.nativeEvent.isComposing
+                ) {
+                  event.preventDefault();
+                  event.currentTarget.form?.requestSubmit();
+                }
+              }}
+              placeholder="Ask a question about your documents..."
+              rows={2}
+              aria-label="Your question"
+            />
+            <div className="composer-bottom">
+              <span>Enter to send · Shift + Enter for a new line</span>
+              <button
+                className="send-button"
+                type="submit"
+                disabled={loading || !question.trim()}
+              >
+                {loading ? "Thinking..." : "Ask question ↑"}
+              </button>
+            </div>
+          </form>
+          <p className="disclaimer">
+            Answers depend on retrieved context. Verification does not
+            guarantee factual correctness.
+          </p>
+        </footer>
+      </main>
+    </div>
   );
 }
 

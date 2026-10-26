@@ -4,6 +4,10 @@ from pydantic import BaseModel
 
 from self_healing_rag import answer_question
 
+from self_healing_rag import (
+    answer_question,
+    GeminiTemporarilyUnavailable,
+)
 app = FastAPI()
 
 # Allow the React frontend to communicate with FastAPI
@@ -30,6 +34,12 @@ def home():
 
 @app.post("/ask")
 def ask_question(request: QuestionRequest):
-    result = answer_question(request.question)
-    return result
+    try:
+        return answer_question(request.question)
 
+    except GeminiTemporarilyUnavailable as error:
+        return {
+            "answer": None,
+            "verified": False,
+            "message": str(error),
+        }
