@@ -1,16 +1,21 @@
-from fastapi import FastAPI
+
+from io import BytesIO
+from uuid import uuid4
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-
-from self_healing_rag import answer_question
+from pypdf import PdfReader
 
 from self_healing_rag import (
     answer_question,
     GeminiTemporarilyUnavailable,
+    embedding_model,
+    collection,
 )
+
 app = FastAPI()
 
-# Allow the React frontend to communicate with FastAPI
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -25,6 +30,33 @@ app.add_middleware(
 
 class QuestionRequest(BaseModel):
     question: str
+    chat_id: str
+
+
+def split_into_chunks(text: str, chunk_size: int = 800,
+                      overlap: int = 120) -> list[str]:
+    """Split text into overlapping chunks."""
+    text = " ".join(text.split())
+
+    if not text:
+        return []
+
+    chunks = []
+    start = 0
+
+    while start < len(text):
+        end = start + chunk_size
+        chunk = text[start:end].strip()
+
+        if chunk:
+            chunks.append(chunk)
+
+        if end >= len(text):
+            break
+
+        start = end - overlap
+
+    return chunks
 
 
 @app.get("/")
@@ -32,11 +64,97 @@ def home():
     return {"message": "Self-Healing RAG backend is running!"}
 
 
+@app.post("/upload")
+async def upload_document(file: UploadFile = File(...), chat_id: str = Form(...),):
+    filename = file.filename or "uploaded_document"
+    extension = filename.lower().rsplit(".", 1)[-1]
+
+    if extension not in {"txt", "pdf"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Only PDF and TXT files are supported.",
+        )
+
+    content = await file.read()
+
+    if not content:
+        raise HTTPException(
+            status_code=400,
+            detail="The uploaded file is empty.",
+        )
+
+    if len(content) > 10 * 1024 * 1024:
+        raise HTTPException(
+            status_code=413,
+            detail="File size must be 10 MB or less.",
+        )
+
+    try:
+        if extension == "txt":
+            text = content.decode("utf-8-sig")
+        else:
+            reader = PdfReader(BytesIO(content))
+            text = "\n".join(
+                page.extract_text() or "" for page in reader.pages
+            )
+    except Exception as error:
+        raise HTTPException(
+            status_code=400,
+            detail="Could not read this file. Please check its format.",
+        ) from error
+
+    chunks = split_into_chunks(text)
+
+    if not chunks:
+        raise HTTPException(
+            status_code=400,
+            detail="No readable text was found in the document.",
+        )
+
+    document_id = str(uuid4())
+
+    try:
+        embeddings = embedding_model.encode(chunks).tolist()
+
+        collection.upsert(
+            ids=[
+                f"{document_id}_{index}"
+                for index in range(len(chunks))
+            ],
+            documents=chunks,
+            embeddings=embeddings,
+            metadatas=[
+                {
+                    "document_id": document_id,
+                    "chat_id": chat_id,
+                    "file_name": filename,
+                    "chunk_index": index,
+                }
+                for index in range(len(chunks))
+            ],
+        )
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail="Document processing or storage failed.",
+        ) from error
+
+    return {
+        "message": "Document uploaded and stored successfully.",
+        "document_id": document_id,
+        "file_name": filename,
+        "chunks_stored": len(chunks),
+    }
+
+
+
 @app.post("/ask")
 def ask_question(request: QuestionRequest):
     try:
-        return answer_question(request.question)
-
+        return answer_question(
+            request.question,
+            request.chat_id,
+        )
     except GeminiTemporarilyUnavailable as error:
         return {
             "answer": None,

@@ -18,6 +18,16 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [selectedFile, setSelectedFile] = useState(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState("");
+  const [documentsByChat, setDocumentsByChat] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem("self-healing-rag-documents-by-chat") || "{}");
+    } catch {
+      return {};
+    }
+  });
+  const uploadedDocuments = activeChatId ? (documentsByChat[activeChatId] || []) : [];
   const fileInputRef = useRef(null);
 
   const [theme, setTheme] = useState(
@@ -34,6 +44,19 @@ function App() {
   useEffect(() => {
     localStorage.setItem("self-healing-rag-theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem(
+      "self-healing-rag-documents-by-chat",
+      JSON.stringify(documentsByChat)
+    );
+  }, [documentsByChat]);
+
+  useEffect(() => {
+    setSelectedFile(null);
+    setUploadStatus("");
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }, [activeChatId]);
 
   function saveConversation(chatId, updatedMessages) {
     setConversations((previous) =>
@@ -123,7 +146,7 @@ async function handleAsk(event) {
     const response = await fetch("http://127.0.0.1:8000/ask", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question: currentQuestion }),
+      body: JSON.stringify({ question: currentQuestion, chat_id: chatId, }),
     });
 
     if (!response.ok) {
@@ -156,7 +179,77 @@ async function handleAsk(event) {
 
   function handleFileSelection(event) {
     const file = event.target.files?.[0];
+    setUploadStatus("");
     if (file) setSelectedFile(file);
+  }
+
+  async function handleUpload() {
+    if (!selectedFile || uploading) return;
+
+    const extension = selectedFile.name.toLowerCase().split(".").pop();
+    if (!["pdf", "txt"].includes(extension)) {
+      setUploadStatus("Please choose a PDF or TXT file.");
+      return;
+    }
+
+    // If no conversation is active, create one so the document has a chat to belong to.
+    let chatId = activeChatId;
+    if (!chatId) {
+      const newChat = {
+        id: crypto.randomUUID(),
+        title: "New conversation",
+        messages: [],
+        updatedAt: Date.now(),
+      };
+      chatId = newChat.id;
+      setConversations((previous) => [newChat, ...previous]);
+      setActiveChatId(chatId);
+      setMessages([]);
+    }
+
+    const formData = new FormData();
+    formData.append("file", selectedFile);
+    formData.append("chat_id", chatId);
+    setUploading(true);
+    setUploadStatus("");
+
+    try {
+      const response = await fetch("http://127.0.0.1:8000/upload", {
+        method: "POST",
+        body: formData,
+      });
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        throw new Error(data.detail || `Upload failed (${response.status}).`);
+      }
+
+      const savedDocument = {
+        document_id: data.document_id,
+        file_name: data.file_name || selectedFile.name,
+        chunks_stored: data.chunks_stored,
+      };
+      setDocumentsByChat((previous) => {
+        const currentDocuments = previous[chatId] || [];
+        const withoutDuplicate = currentDocuments.filter(
+          (document) => document.document_id !== data.document_id
+        );
+        return {
+          ...previous,
+          [chatId]: [savedDocument, ...withoutDuplicate],
+        };
+      });
+      setUploadStatus(
+        `Uploaded successfully! ${data.chunks_stored} chunk(s) stored.`
+      );
+      setSelectedFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    } catch (err) {
+      console.error("Upload failed:", err);
+      setUploadStatus(err.message || "Upload failed. Check that the backend is running.");
+    } finally {
+      setUploading(false);
+    }
   }
 
   function startNewChat() {
@@ -233,45 +326,6 @@ function deleteConversation(chatId) {
           </div>
         </div>
 
-        <div className="document-panel">
-          <div className="document-panel-heading">
-            <span className="section-label">YOUR DOCUMENTS</span>
-            <span className="document-count">Local collection</span>
-          </div>
-
-          <div className="upload-area">
-            <div className="upload-icon">↑</div>
-            <strong>Add a document</strong>
-            <p>Choose a file to prepare it for your knowledge base.</p>
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".pdf,.txt,.md,.docx"
-              hidden
-              onChange={handleFileSelection}
-            />
-
-            <button
-              className="upload-button"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              Choose file
-            </button>
-
-            {selectedFile && (
-              <p className="selected-file">
-                Selected: {selectedFile.name}
-              </p>
-            )}
-          </div>
-
-          <p className="upload-note">
-            Upload processing is not connected yet. Selecting a file here
-            does not add it to ChromaDB.
-          </p>
-        </div>
-        
 <div className="history-panel">
   <p className="section-label">RECENT CONVERSATIONS</p>
 
@@ -342,6 +396,8 @@ function deleteConversation(chatId) {
           </div>
         </header>
 
+        <div className="chat-workspace-layout">
+        <div className="chat-main-column">
         <section className="chat-area">
           {messages.length === 0 ? (
             <div className="welcome">
@@ -469,6 +525,64 @@ function deleteConversation(chatId) {
             guarantee factual correctness.
           </p>
         </footer>
+        </div>
+
+        <aside className="chat-documents-panel">
+          <div className="chat-documents-heading">
+            <div>
+              <p className="section-label">THIS CHAT</p>
+              <h2>Documents</h2>
+            </div>
+            <span className="document-count">{uploadedDocuments.length}</span>
+          </div>
+          <p className="chat-documents-description">
+            Files uploaded here belong to this conversation.
+          </p>
+          <div className="chat-upload-controls">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".pdf,.txt"
+              hidden
+              onChange={handleFileSelection}
+            />
+            <button
+              className="upload-button"
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploading}
+            >
+              Choose PDF or TXT
+            </button>
+            {selectedFile && <p className="selected-file">Selected: {selectedFile.name}</p>}
+            <button
+              className="upload-button chat-upload-submit"
+              type="button"
+              onClick={handleUpload}
+              disabled={!selectedFile || uploading}
+            >
+              {uploading ? "Uploading..." : "Upload to this chat"}
+            </button>
+            {uploadStatus && <p className="upload-note" role="status" aria-live="polite">{uploadStatus}</p>}
+          </div>
+          <div className="chat-document-list">
+            {uploadedDocuments.length === 0 ? (
+              <p className="empty-history">No documents uploaded to this chat yet.</p>
+            ) : (
+              uploadedDocuments.map((document) => (
+                <div className="chat-document-item" key={document.document_id}>
+                  <span className="chat-document-icon">▤</span>
+                  <div className="chat-document-details">
+                    <strong title={document.file_name}>{document.file_name}</strong>
+                    <span>{document.chunks_stored} chunk(s) stored</span>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+          <p className="upload-note">Supported formats: PDF and TXT. Stored text remains in your local ChromaDB.</p>
+        </aside>
+        </div>
       </main>
     </div>
   );

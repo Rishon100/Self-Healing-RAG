@@ -27,7 +27,7 @@ embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
 db_client = chromadb.PersistentClient(path="./chroma_db")
 collection = db_client.get_collection(name="my_documents_cosine")
 
-threshold = 0.40
+threshold = 0.50
 
 
 class GeminiTemporarilyUnavailable(Exception):
@@ -96,20 +96,23 @@ def generate_content_with_retry(prompt):
             time.sleep(retry_delay)
 
 # 4. Retrieve and filter relevant chunks
-def retrieve_relevant_chunks(search_query):
+
+def retrieve_relevant_chunks(search_query, chat_id):
     query_embedding = embedding_model.encode(search_query).tolist()
 
     results = collection.query(
         query_embeddings=[query_embedding],
         n_results=4,
+        where={"chat_id": chat_id},
     )
 
-    documents = results["documents"][0]
-    distances = results["distances"][0]
+    documents = results["documents"][0] if results["documents"] else []
+    distances = results["distances"][0] if results["distances"] else []
 
     relevant_chunks = []
 
     print(f"\nSearching with: {search_query}")
+    print(f"Active chat ID: {chat_id}")
 
     for document, distance in zip(documents, distances):
         print(f"Cosine distance: {distance:.4f}")
@@ -121,7 +124,7 @@ def retrieve_relevant_chunks(search_query):
 
 
 # 5. Main function called by FastAPI
-def answer_question(question):
+def answer_question(question, chat_id):
     question = question.strip()
 
     if not question:
@@ -132,7 +135,7 @@ def answer_question(question):
         }
 
     # Retrieve using the original question
-    relevant_chunks = retrieve_relevant_chunks(question)
+    relevant_chunks = retrieve_relevant_chunks(question, chat_id)
 
     # 6. Rewrite the query and retry once if retrieval fails
     if not relevant_chunks:
@@ -161,7 +164,7 @@ def answer_question(question):
             }
 
         print(f"Rewritten query: {rewritten_query}")
-        relevant_chunks = retrieve_relevant_chunks(rewritten_query)
+        relevant_chunks = retrieve_relevant_chunks(rewritten_query, chat_id)
 
     # 7. Stop if both retrieval attempts fail
     if not relevant_chunks:
