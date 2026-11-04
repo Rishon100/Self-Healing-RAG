@@ -147,6 +147,85 @@ async def upload_document(file: UploadFile = File(...), chat_id: str = Form(...)
     }
 
 
+@app.delete("/chats/{chat_id}/documents/{document_id}")
+def delete_document(chat_id: str, document_id: str):
+    """Delete one document and its chunks from a specific chat."""
+
+    try:
+        results = collection.get(
+            where={
+                "$and": [
+                    {"chat_id": chat_id},
+                    {"document_id": document_id},
+                ]
+            },
+            include=["metadatas"],
+        )
+
+        chunk_ids = results["ids"]
+
+        if not chunk_ids:
+            raise HTTPException(
+                status_code=404,
+                detail="Document not found in this chat.",
+            )
+
+        collection.delete(ids=chunk_ids)
+
+        return {
+            "message": "Document deleted successfully.",
+            "document_id": document_id,
+            "chunks_deleted": len(chunk_ids),
+        }
+
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail="Could not delete the document.",
+        ) from error
+
+
+@app.delete("/chats/{chat_id}/documents")
+def delete_chat_documents(chat_id: str):
+    """Delete all documents and chunks belonging to one chat."""
+
+    try:
+        results = collection.get(
+            where={"chat_id": chat_id},
+            include=["metadatas"],
+        )
+
+        chunk_ids = results["ids"]
+        metadatas = results["metadatas"] or []
+
+        if not chunk_ids:
+            return {
+                "message": "No documents found in this chat.",
+                "documents_deleted": 0,
+                "chunks_deleted": 0,
+            }
+
+        document_ids = {
+            metadata["document_id"]
+            for metadata in metadatas
+            if metadata and "document_id" in metadata
+        }
+
+        collection.delete(ids=chunk_ids)
+
+        return {
+            "message": "Chat documents deleted successfully.",
+            "documents_deleted": len(document_ids),
+            "chunks_deleted": len(chunk_ids),
+        }
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail="Could not delete chat documents.",
+        ) from error
 
 @app.post("/ask")
 def ask_question(request: QuestionRequest):

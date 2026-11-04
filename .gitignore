@@ -1,16 +1,19 @@
-# Environment variables and API keys
+# Environment variables and secrets
 .env
 
 # Python virtual environments
 venv/
+.venv/
 .venv312/
 
 # Local vector database
 chroma_db/
 
-# Python cache files
+# Python cache
 __pycache__/
-*.pyc
-
-# Pytest cache
+*.py[cod]
 .pytest_cache/
+
+# Frontend dependencies and build output
+frontend/node_modules/
+frontend/dist/

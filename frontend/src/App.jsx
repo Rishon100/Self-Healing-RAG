@@ -29,7 +29,7 @@ function App() {
   });
   const uploadedDocuments = activeChatId ? (documentsByChat[activeChatId] || []) : [];
   const fileInputRef = useRef(null);
-
+  const messagesEndRef = useRef(null);
   const [theme, setTheme] = useState(
     () => localStorage.getItem("self-healing-rag-theme") || "light"
   );
@@ -57,6 +57,13 @@ function App() {
     setUploadStatus("");
     if (fileInputRef.current) fileInputRef.current.value = "";
   }, [activeChatId]);
+  
+  useEffect(() => {
+  messagesEndRef.current?.scrollIntoView({
+    behavior: "smooth",
+    block: "end",
+  });
+}, [messages]);
 
   function saveConversation(chatId, updatedMessages) {
     setConversations((previous) =>
@@ -177,6 +184,43 @@ async function handleAsk(event) {
 }
 
 
+async function handleDeleteDocument(document) {
+  if (uploading || loading) return;
+
+  const confirmed = window.confirm(
+    `Delete "${document.file_name}" and all its stored chunks?`
+  );
+
+  if (!confirmed) return;
+
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:8000/chats/${encodeURIComponent(activeChatId)}/documents/${encodeURIComponent(document.document_id)}`,
+      { method: "DELETE" }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.detail || "Document deletion failed.");
+    }
+
+    setDocumentsByChat((previous) => ({
+      ...previous,
+      [activeChatId]: (previous[activeChatId] || []).filter(
+        (item) => item.document_id !== document.document_id
+      ),
+    }));
+
+    setUploadStatus(
+      `Document deleted. ${data.chunks_deleted} chunk(s) removed.`
+    );
+  } catch (error) {
+    console.error("Document deletion failed:", error);
+    setUploadStatus(error.message || "Could not delete document.");
+  }
+}
+
   function handleFileSelection(event) {
     const file = event.target.files?.[0];
     setUploadStatus("");
@@ -277,28 +321,58 @@ function openConversation(chat) {
   setError("");
 }
 
-function deleteConversation(chatId) {
-  if (loading) return;
 
-  const chatToDelete = conversations.find((chat) => chat.id === chatId);
+async function deleteConversation(chatId) {
+  if (loading || uploading) return;
+
+  const chatToDelete = conversations.find(
+    (chat) => chat.id === chatId
+  );
+
   if (!chatToDelete) return;
 
   const confirmed = window.confirm(
-    `Delete "${chatToDelete.title}"? This cannot be undone.`
+    `Delete "${chatToDelete.title}" and all its documents? This cannot be undone.`
   );
+
   if (!confirmed) return;
 
-  setConversations((previous) =>
-    previous.filter((chat) => chat.id !== chatId)
-  );
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:8000/chats/${encodeURIComponent(chatId)}/documents`,
+      { method: "DELETE" }
+    );
 
-  if (activeChatId === chatId) {
-    setActiveChatId(null);
-    setMessages([]);
-    setQuestion("");
-    setError("");
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.detail || "Chat document deletion failed.");
+    }
+
+    // Remove the conversation from browser storage.
+    setConversations((previous) =>
+      previous.filter((chat) => chat.id !== chatId)
+    );
+
+    // Remove its document list from browser storage.
+    setDocumentsByChat((previous) => {
+      const updated = { ...previous };
+      delete updated[chatId];
+      return updated;
+    });
+
+    if (activeChatId === chatId) {
+      setActiveChatId(null);
+      setMessages([]);
+      setQuestion("");
+      setError("");
+    }
+  } catch (error) {
+    console.error("Chat deletion failed:", error);
+    window.alert(error.message || "Could not delete this conversation.");
   }
 }
+
   return (
     <div className={`workspace ${theme === "dark" ? "dark-mode" : ""}`}>
       
@@ -319,10 +393,6 @@ function deleteConversation(chatId) {
           <p className="section-label">WORKSPACE</p>
           <div className="sidebar-item active">
             <span>◈</span> Knowledge chat
-          </div>
-          <div className="sidebar-item">
-            <span>▤</span> Documents
-            <span className="coming-soon">Soon</span>
           </div>
         </div>
 
@@ -427,15 +497,6 @@ function deleteConversation(chatId) {
                 </div>
               </div>
 
-              <p className="suggestion-label">TRY ASKING</p>
-              <button
-                className="suggestion"
-                onClick={() =>
-                  setQuestion("What is Supervised Learning?")
-                }
-              >
-                What is Supervised Learning? <span>↗</span>
-              </button>
             </div>
           ) : (
             <div className="conversation">
@@ -486,6 +547,7 @@ function deleteConversation(chatId) {
               <div aria-live="polite" className="error-message">
                 {error}
               </div>
+              <div ref={messagesEndRef} />
             </div>
           )}
         </section>
@@ -573,6 +635,16 @@ function deleteConversation(chatId) {
                 <div className="chat-document-item" key={document.document_id}>
                   <span className="chat-document-icon">▤</span>
                   <div className="chat-document-details">
+                    <button
+  className="delete-chat-button"
+  type="button"
+  onClick={() => handleDeleteDocument(document)}
+  disabled={uploading || loading}
+  aria-label={`Delete ${document.file_name}`}
+  title="Delete document"
+>
+  ×
+</button>
                     <strong title={document.file_name}>{document.file_name}</strong>
                     <span>{document.chunks_stored} chunk(s) stored</span>
                   </div>
