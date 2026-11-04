@@ -1,4 +1,3 @@
-
 import os
 
 import chromadb
@@ -18,10 +17,8 @@ if not api_key:
 
 ai_client = genai.Client(api_key=api_key)
 
-
 # 2. Load the embedding model
 embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
-
 
 # 3. Connect to our existing cosine collection
 db_client = chromadb.PersistentClient(path="./chroma_db")
@@ -32,7 +29,6 @@ threshold = 0.50
 
 class GeminiTemporarilyUnavailable(Exception):
     """Raised when Gemini remains unavailable after retries."""
-
 
 
 def generate_content_with_retry(prompt):
@@ -46,7 +42,6 @@ def generate_content_with_retry(prompt):
             )
 
         except errors.APIError as error:
-            
             status_code = getattr(error, "code", None)
             error_text = str(error).lower()
 
@@ -61,7 +56,7 @@ def generate_content_with_retry(prompt):
                     "Gemini's daily free-tier quota has been reached. "
                     "Please try again after the quota resets."
                 ) from error
-            
+
             if status_code not in transient_errors:
                 raise
 
@@ -96,7 +91,6 @@ def generate_content_with_retry(prompt):
             time.sleep(retry_delay)
 
 # 4. Retrieve and filter relevant chunks
-
 def retrieve_relevant_chunks(search_query, chat_id):
     query_embedding = embedding_model.encode(search_query).tolist()
 

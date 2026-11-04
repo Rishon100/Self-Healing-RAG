@@ -57,13 +57,13 @@ function App() {
     setUploadStatus("");
     if (fileInputRef.current) fileInputRef.current.value = "";
   }, [activeChatId]);
-  
+
   useEffect(() => {
-  messagesEndRef.current?.scrollIntoView({
-    behavior: "smooth",
-    block: "end",
-  });
-}, [messages]);
+    messagesEndRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "end",
+    });
+  }, [messages]);
 
   function saveConversation(chatId, updatedMessages) {
     setConversations((previous) =>
@@ -182,7 +182,6 @@ async function handleAsk(event) {
     setLoading(false);
   }
 }
-
 
 async function handleDeleteDocument(document) {
   if (uploading || loading) return;
@@ -321,7 +320,6 @@ function openConversation(chat) {
   setError("");
 }
 
-
 async function deleteConversation(chatId) {
   if (loading || uploading) return;
 
@@ -375,7 +373,7 @@ async function deleteConversation(chatId) {
 
   return (
     <div className={`workspace ${theme === "dark" ? "dark-mode" : ""}`}>
-      
+
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-icon">S</div>
