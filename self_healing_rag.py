@@ -24,7 +24,7 @@ embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
 db_client = chromadb.PersistentClient(path="./chroma_db")
 collection = db_client.get_collection(name="my_documents_cosine")
 
-threshold = 0.50
+threshold = 0.90
 
 
 class GeminiTemporarilyUnavailable(Exception):
@@ -173,10 +173,14 @@ def answer_question(question, chat_id):
 
     # 9. Generate an answer
     prompt = f"""
-    Answer the question using only the context below.
+    Answer the user's question using only the provided context.
 
-    If the answer is not available in the context, say:
-    "I couldn't find that information in the provided notes."
+    Write in natural, clear, conversational language.
+    Do not copy sentences word-for-word unless the user asks for an exact quote.
+    Paraphrase the information while preserving its meaning.
+    Keep the answer concise and directly answer the question.
+    Do not add facts that are not supported by the context.
+    If the context does not contain the answer, say that the information is not available. 
 
     Context:
     {context}
