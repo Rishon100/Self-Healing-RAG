@@ -18,7 +18,7 @@ The application has three main parts:
 
 1. **User asks a question:** The frontend sends the question and its chat ID to the backend.
 2. **Retrieve relevant chunks:** The question is converted into an embedding using `all-MiniLM-L6-v2`. ChromaDB returns the four nearest chunks for that chat.
-3. **Check retrieval relevance:** Retrieved chunks are accepted when their cosine distance is at or below the configured threshold (`0.50`).
+3. **Check retrieval relevance:** Retrieved chunks are accepted when their cosine distance is at or below the configured threshold.
 4. **Rewrite and retry once:** If no chunks pass the threshold, Gemini rewrites the question into a search query. The backend performs retrieval again.
 5. **Generate an answer:** If relevant chunks are found, Gemini generates an answer using those chunks as context.
 6. **Verify the answer:** Gemini checks whether the generated answer is supported by the retrieved context.
